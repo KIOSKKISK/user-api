@@ -1,65 +1,64 @@
 package repository
 
-import "sync"
+import (
+	"context"
+	"fmt"
 
-type User struct {
-	ID   int
-	Name string
-}
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"user-api/internal/domain"
+)
 
 type UserRepository struct {
-	users   []User
-	nextID  int
-	usersMu sync.Mutex
+	pool *pgxpool.Pool
 }
 
-func (repo *UserRepository) GetAll() []User {
-	repo.usersMu.Lock()
-	defer repo.usersMu.Unlock()
-
-	users2 := make([]User, len(repo.users))
-	copy(users2, repo.users)
-
-	return users2
+func NewUserRepository(pool *pgxpool.Pool) *UserRepository {
+	return &UserRepository{pool: pool}
 }
 
-func (repo *UserRepository) Create(u User) User {
-	repo.usersMu.Lock()
-	defer repo.usersMu.Unlock()
-	u.ID = repo.nextID
-	repo.nextID++
-	repo.users = append(repo.users, u)
-	return u
-}
+func (repo *UserRepository) GetAll(ctx context.Context) ([]domain.User, error) {
+	rows, err := repo.pool.Query(ctx, "SELECT id, name FROM users ORDER BY id")
+	if err != nil {
+		return nil, fmt.Errorf("select users: %w", err)
+	}
+	defer rows.Close()
 
-func (repo *UserRepository) Update(id int, name string) bool {
-	repo.usersMu.Lock()
-	defer repo.usersMu.Unlock()
-	for i := range repo.users {
-		if repo.users[i].ID == id {
-			repo.users[i].Name = name
-			return true
+	users := make([]domain.User, 0)
+	for rows.Next() {
+		var user domain.User
+		if err := rows.Scan(&user.ID, &user.Name); err != nil {
+			return nil, fmt.Errorf("scan user: %w", err)
 		}
+		users = append(users, user)
 	}
-
-	return false
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read users: %w", err)
+	}
+	return users, nil
 }
 
-func (repo *UserRepository) Delete(id int) bool {
-	repo.usersMu.Lock()
-	defer repo.usersMu.Unlock()
-	for i := range repo.users {
-		if repo.users[i].ID == id {
-			repo.users = append(repo.users[:i], repo.users[i+1:]...)
-			return true
-		}
+func (repo *UserRepository) Create(ctx context.Context, user domain.User) (domain.User, error) {
+	err := repo.pool.QueryRow(ctx, "INSERT INTO users (name) VALUES ($1) RETURNING id, name", user.Name).
+		Scan(&user.ID, &user.Name)
+	if err != nil {
+		return domain.User{}, fmt.Errorf("insert user: %w", err)
 	}
-	return false
+	return user, nil
 }
 
-func NewUserRepository() *UserRepository {
-	return &UserRepository{
-		users:  []User{},
-		nextID: 1,
+func (repo *UserRepository) Update(ctx context.Context, id int, name string) (bool, error) {
+	result, err := repo.pool.Exec(ctx, "UPDATE users SET name = $1 WHERE id = $2", name, id)
+	if err != nil {
+		return false, fmt.Errorf("update user: %w", err)
 	}
+	return result.RowsAffected() > 0, nil
+}
+
+func (repo *UserRepository) Delete(ctx context.Context, id int) (bool, error) {
+	result, err := repo.pool.Exec(ctx, "DELETE FROM users WHERE id = $1", id)
+	if err != nil {
+		return false, fmt.Errorf("delete user: %w", err)
+	}
+	return result.RowsAffected() > 0, nil
 }

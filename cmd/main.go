@@ -1,7 +1,13 @@
 package main
 
-import "user-api/internal/app"
+import (
+	"log"
+
+	"user-api/internal/app"
+)
 
 func main() {
-	app.Run()
+	if err := app.Run(); err != nil {
+		log.Fatal(err)
+	}
 }

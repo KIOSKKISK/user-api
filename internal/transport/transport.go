@@ -2,12 +2,14 @@ package transport
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"strconv"
-	"user-api/internal/repository"
+
 	"user-api/internal/service"
+	"user-api/internal/service/dto"
 )
 
 type UserTransport struct {
@@ -15,12 +17,16 @@ type UserTransport struct {
 }
 
 func (t *UserTransport) listUsers(w http.ResponseWriter, r *http.Request) {
-	users := t.service.GetAll()
+	users, err := t.service.GetAll(r.Context())
+	if err != nil {
+		writeServerError(w, err)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 
 	encoder := json.NewEncoder(w)
-	err := encoder.Encode(users)
+	err = encoder.Encode(users)
 
 	if err != nil {
 		log.Print(err)
@@ -28,7 +34,7 @@ func (t *UserTransport) listUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (t *UserTransport) createUsers(w http.ResponseWriter, r *http.Request) {
-	var u repository.User
+	var u dto.CreateUserRequest
 
 	err := json.NewDecoder(r.Body).Decode(&u)
 	if err != nil {
@@ -36,9 +42,13 @@ func (t *UserTransport) createUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := t.service.Create(u)
+	user, err := t.service.Create(r.Context(), u)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		if errors.Is(err, service.ErrEmptyName) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		} else {
+			writeServerError(w, err)
+		}
 		return
 	}
 
@@ -53,17 +63,22 @@ func (t *UserTransport) updateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var u repository.User
+	var req dto.UpdateUserRequest
 
-	err = json.NewDecoder(r.Body).Decode(&u)
+	err = json.NewDecoder(r.Body).Decode(&req)
 	if err != nil {
 		http.Error(w, "Некорректный JSON", http.StatusBadRequest)
 		return
 	}
 
-	err = t.service.Update(id, u.Name)
+	req.ID = id
+	err = t.service.Update(r.Context(), req)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		if errors.Is(err, service.ErrEmptyName) || errors.Is(err, service.ErrUserNotFound) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		} else {
+			writeServerError(w, err)
+		}
 		return
 	}
 
@@ -77,9 +92,13 @@ func (t *UserTransport) deleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = t.service.Delete(id)
+	err = t.service.Delete(r.Context(), dto.DeleteUserRequest{ID: id})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		if errors.Is(err, service.ErrUserNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+		} else {
+			writeServerError(w, err)
+		}
 		return
 	}
 
@@ -90,6 +109,11 @@ func NewUserTransport(srv *service.UserService) *UserTransport {
 	return &UserTransport{
 		service: srv,
 	}
+}
+
+func writeServerError(w http.ResponseWriter, err error) {
+	log.Print(err)
+	http.Error(w, "Внутренняя ошибка сервера", http.StatusInternalServerError)
 }
 
 func health(w http.ResponseWriter, r *http.Request) {
